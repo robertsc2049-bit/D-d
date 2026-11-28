@@ -65,7 +65,7 @@ test('every state change is written to the ledger as it happens, numbered withou
   await ok('changeHp', { campaignId: id, type: 'damage', amount: 7, reason: 'disruptor graze' });
   await ok('manageInventory', { campaignId: id, action: 'add', name: 'Orthell data rod' });
   await ok('awardXp', { campaignId: id, amount: 1500, reason: 'convoy located' });
-  const r = await ok('recordEvent', { campaignId: id, type: 'deal', summary: 'Orthell council authorises the 1.8bn offer; unsigned', amount: 1800000000, currency: 'SOC', unresolved: true, participants: ['Elias', 'Lysa'] });
+  const r = await ok('recordEvent', { campaignId: id, type: 'deal', resolvedBy: 'player-ruling', summary: 'Orthell council authorises the 1.8bn offer; unsigned', amount: 1800000000, currency: 'SOC', unresolved: true, participants: ['Elias', 'Lysa'] });
   assert.match(r.ledger, /^recorded #\d+$/);
 
   const { events } = await ok('getLedger', { campaignId: id });
@@ -147,7 +147,7 @@ test('handoff gives the exact live state for a new conversation', async () => {
 
 test('checkpoint mirrors state + ledger to GitHub in one fast-forward commit, and only new events', async () => {
   const { ok, id, gh, store, ctx } = await setup({ mirror: true });
-  await ok('recordEvent', { campaignId: id, type: 'decision', summary: 'Elias delegates the judicial follow-up to Rusk and Dast.' });
+  await ok('recordEvent', { campaignId: id, type: 'decision', resolvedBy: 'own-choice', summary: 'Elias delegates the judicial follow-up to Rusk and Dast.' });
   const cp = await ok('checkpoint', { campaignId: id, summary: 'Scene ends.', scene: 'Cruelty, Anubis orbit.' });
   assert.ok(cp.mirror.committed, JSON.stringify(cp.mirror));
   assert.equal(gh.commits.length, 1);

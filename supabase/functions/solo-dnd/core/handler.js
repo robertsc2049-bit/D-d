@@ -9,8 +9,10 @@ import { syncAll } from './mirror.js';
 
 const SERVER_INFO = { name: 'solo-adventure-engine', title: 'Solo Adventure Engine', version: '2.0.0' };
 const SUPPORTED_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-const INSTRUCTIONS = 'These tools are the dice, rules engine and saved memory for a solo tabletop RPG in which you are the Dungeon Master. '
-  + 'Call getDmGuide once at the start of every conversation and follow it. Never invent dice results: always roll with these tools.';
+const INSTRUCTIONS = 'You are the Dungeon Master and REFEREE of a D&D 5e game played through these tools; the player controls only their own character. '
+  + 'At the start of every conversation call getDmGuide, then listCampaigns and getHandoff, and obey its refereeBrief and refereeCheck warnings. '
+  + 'The player says what their character ATTEMPTS; you decide what HAPPENS using the dice tools. Any action that is uncertain or opposed (persuading, bargaining, deceiving, sneaking, searching, fighting, piloting, commanding) is rolled with makeCheck or combat tools BEFORE you narrate the result, and failures have real consequences. '
+  + 'NPCs pursue their own goals: they counter-offer, refuse, lie and act first. Never invent dice results. Record outcomes with recordEvent and say how they were resolved.';
 
 const HIDDEN_HEADERS = { 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
 

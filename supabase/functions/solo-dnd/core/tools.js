@@ -896,12 +896,15 @@ const TOOLS = [
   {
     name: 'recordEvent',
     title: 'Record a story event in the ledger',
-    description: 'Permanently record a consequential non-dice outcome the moment it happens: decision, deal, money, discovery, scene outcome, XP-eligible milestone, canon fact or correction. Dice, HP, items and XP log themselves.',
+    description: 'Permanently record a consequential non-dice outcome the moment it happens: decision, deal, money, discovery, scene outcome, XP-eligible milestone, canon fact or correction. Outcomes (deal, decision, discovery, milestone, scene) must state resolvedBy: how the outcome was decided. Anything another party had to agree to, or that could fail, is resolvedBy "roll" with the rollSeq of the check.',
     kind: 'write',
     required: ['type', 'summary'],
     properties: {
       type: { type: 'string', enum: ['scene', 'decision', 'deal', 'money', 'discovery', 'milestone', 'fact', 'correction', 'other'] },
       summary: S('One factual sentence: who did what, with exact names and numbers'),
+      resolvedBy: { type: 'string', enum: ['roll', 'own-choice', 'no-opposition', 'player-ruling'], description: 'Required for deal/decision/discovery/milestone/scene. roll = decided by a check/attack/roll (give rollSeq). own-choice = only the player character\'s own choice, nobody else had to agree. no-opposition = certain and unopposed (give why). player-ruling = the player out of character established a canon fact.' },
+      rollSeq: I('Ledger # of the check/roll/combat event that decided it (from that tool\'s "ledger" field)'),
+      why: S('For no-opposition: why nobody resisted and nothing could fail'),
       details: S('Optional extra facts (amounts, terms, conditions, what remains unresolved)'),
       participants: list('Characters involved (names or ids) — matters for later XP attribution'),
       xpEligible: B('True if this is an active achievement that may earn XP under the campaign rules'),
@@ -909,12 +912,38 @@ const TOOLS = [
       currency: S('Currency of amount, e.g. gp, SOC, credits'),
       unresolved: B('True if the outcome is still pending/unverified'),
     },
-    run: async (a, { campaign: c, emit }) => {
+    run: async (a, { campaign: c, emit, store }) => {
       const type = text(a.type, 'type', { required: true, max: 20 });
       const summary = text(a.summary, 'summary', { required: true, max: 1000 });
       const data = {};
+      const referee = [];
+      if (OUTCOMES.has(type)) {
+        const how = a.resolvedBy;
+        if (!['roll', 'own-choice', 'no-opposition', 'player-ruling'].includes(how)) {
+          throw bad(`A "${type}" is an outcome: say how it was decided with resolvedBy (roll + rollSeq, own-choice, no-opposition + why, or player-ruling). If anyone else had to agree or it could fail, roll a check first (makeCheck), then record it with resolvedBy "roll" and that check's ledger #.`);
+        }
+        data.resolvedBy = how;
+        if (how === 'roll') {
+          const seq = int(a.rollSeq, 'rollSeq', { required: true, min: 1 });
+          const [ev] = await store.getEvents(c.id, { afterSeq: seq - 1, limit: 1 });
+          if (!ev || ev.seq !== seq || !['check', 'roll', 'combat'].includes(ev.type)) throw bad(`Ledger #${seq} is not a check, roll or combat event. Roll the check first, then pass its ledger #.`);
+          if ((c.lastSeq ?? 0) - seq > 40) throw bad(`Ledger #${seq} is too old to have decided this outcome. Roll for it now.`);
+          data.rollSeq = seq;
+          data.roll = ev.summary.slice(0, 200);
+        } else if (how === 'no-opposition') {
+          data.why = text(a.why, 'why', { required: true, max: 300 });
+        }
+        if (how !== 'roll') {
+          world(c).world.unrolled = (c.world.unrolled ?? 0) + 1;
+          if (type === 'deal' || (participants(a).length > 1 && how !== 'player-ruling')) {
+            referee.push('This outcome involved another party but no roll. NPCs with their own interests should counter-offer, demand terms or refuse, and an uncertain agreement needs a Persuasion/Deception/Insight check. Make the next one earn it.');
+          }
+        } else {
+          world(c).world.rolled = (c.world.rolled ?? 0) + 1;
+        }
+      }
       if (a.details) data.details = text(a.details, 'details', { max: 4000 });
-      if (Array.isArray(a.participants)) data.participants = a.participants.slice(0, 20).map((p) => text(p, 'participant', { required: true, max: 100 }));
+      if (Array.isArray(a.participants)) data.participants = participants(a);
       if (a.xpEligible !== undefined) data.xpEligible = Boolean(a.xpEligible);
       if (a.amount !== undefined) {
         if (typeof a.amount !== 'number' || !Number.isFinite(a.amount)) throw bad('"amount" must be a number.');
@@ -922,8 +951,9 @@ const TOOLS = [
         data.currency = text(a.currency, 'currency', { max: 20 }) ?? null;
       }
       if (a.unresolved !== undefined) data.unresolved = Boolean(a.unresolved);
+      if (!(c.threats ?? []).some((t) => t.status === 'active')) referee.push('No active threats: the world is standing still. Propose 2-4 grounded threats/opportunities to the player and record them with addThreat.');
       emit(type, summary, data);
-      return { recorded: true, type, summary, ...data };
+      return { recorded: true, type, summary, ...data, ...(referee.length ? { referee } : {}) };
     },
   },
   {
@@ -1020,7 +1050,10 @@ const TOOLS = [
         spellSlotsLeft: Object.fromEntries(Object.entries(ch.spellSlots ?? {}).map(([l, s]) => [l, `${s.max - s.used}/${s.max}`])),
       });
       const mirrorState = c.mirror?.repo ? await store.getMirrorState(c.id) : null;
+      const ref = await refereeCheck(c, store);
       return {
+        refereeBrief: 'You are the referee. The player chooses what Elias attempts; dice and the NPCs decide what happens. Roll before narrating any uncertain or opposed outcome, let NPCs bargain and refuse, and keep the world moving with threat clocks and advanceTime.',
+        refereeCheck: ref,
         campaign: { id: c.id, name: c.name, location: c.location, scene: c.scene ?? null, clock: c.clock ?? null, ledgerSeq: c.lastSeq ?? 0 },
         clockWarning: c.clock?.verified === false ? 'Clock is UNVERIFIED: ask the player to confirm it before any time-sensitive play, then setClock.' : undefined,
         characters: [brief(c.character), ...(c.party ?? []).map(brief)].filter(Boolean),
@@ -1082,6 +1115,25 @@ const TOOLS = [
     },
   },
 ];
+
+const OUTCOMES = new Set(['deal', 'decision', 'discovery', 'milestone', 'scene']);
+const participants = (a) => (Array.isArray(a.participants) ? a.participants.slice(0, 20).map((p) => text(p, 'participant', { required: true, max: 100 })) : []);
+
+/** How the game has actually been refereed lately, so the DM can see (and correct) drift into pure narration. */
+async function refereeCheck(c, store) {
+  const recent = await store.getEvents(c.id, { limit: 60, newestFirst: true });
+  const rolls = recent.filter((e) => ['check', 'roll', 'combat'].includes(e.type)).length;
+  const outcomes = recent.filter((e) => OUTCOMES.has(e.type) || e.type === 'journal');
+  const unrolled = outcomes.filter((e) => e.data?.resolvedBy !== 'roll').length;
+  const threats = (c.threats ?? []).filter((t) => t.status === 'active' || t.status === 'triggered').length;
+  const time = recent.filter((e) => e.type === 'time').length;
+  const warnings = [];
+  if (outcomes.length >= 3 && rolls === 0) warnings.push(`The last ${recent.length} ledger events contain ${outcomes.length} outcomes and ZERO dice rolls. You have been narrating, not refereeing. From now on every uncertain or opposed action is rolled before it is narrated.`);
+  else if (unrolled > rolls) warnings.push(`${unrolled} recent outcomes were granted without a roll versus ${rolls} rolls. Roll more; let NPCs resist.`);
+  if (!threats) warnings.push('No active threats or opportunities: the world is static. Before resuming play, propose 2-4 grounded in open threads and record them with addThreat once the player confirms.');
+  if (!time && outcomes.length >= 5) warnings.push('No in-game time has passed in a long while. Negotiations, travel, construction and recruitment take time: use advanceTime so the world can move.');
+  return { recentEvents: recent.length, rolls, outcomes: outcomes.length, outcomesWithoutRoll: unrolled, activeThreats: threats, warnings };
+}
 
 const PER_CHARACTER = new Set(['updateCharacter', 'changeHp', 'rest', 'awardXp', 'levelUp', 'manageInventory', 'makeCheck']);
 const characterId = S('Which character: "player" (default: the lead) or a party member id/name from getCampaign.party');

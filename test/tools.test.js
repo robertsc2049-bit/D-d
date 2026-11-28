@@ -365,3 +365,27 @@ test('living world: threat clocks tick by dice when time passes, trigger, and st
   assert.match(md, /Open\*\* \(threat\) — clock 1\/4/);
   assert.ok(!md.includes('Hidden'));
 });
+
+test('referee enforcement: outcomes must say how they were decided, and rolls must be real', async () => {
+  const { ok, call, id } = await setup();
+  const noHow = await call('recordEvent', { campaignId: id, type: 'deal', summary: 'Nero agrees to everything' });
+  assert.equal(noHow.ok, false);
+  assert.match(noHow.error, /roll a check first/);
+  const fake = await call('recordEvent', { campaignId: id, type: 'deal', summary: 'x', resolvedBy: 'roll', rollSeq: 1 });
+  assert.equal(fake.ok, false, 'ledger #1 is the character creation, not a roll');
+  const check = await withDice(15, () => ok('makeCheck', { campaignId: id, kind: 'skill', skill: 'persuasion', dc: 15 }));
+  const seq = Number(check.ledger.match(/#(\d+)/)[1]);
+  const deal = await ok('recordEvent', { campaignId: id, type: 'deal', summary: 'The broker accepts 40/60', resolvedBy: 'roll', rollSeq: seq, participants: ['Mira', 'Broker'] });
+  assert.equal(deal.rollSeq, seq);
+  assert.match(deal.roll, /persuasion/);
+  const granted = await ok('recordEvent', { campaignId: id, type: 'deal', summary: 'The guild gives us a discount', resolvedBy: 'own-choice', participants: ['Mira', 'Guild'] });
+  assert.ok(granted.referee.some((r) => /without a roll|no roll/i.test(r)));
+  assert.equal((await call('recordEvent', { campaignId: id, type: 'decision', summary: 'x', resolvedBy: 'no-opposition' })).ok, false, 'no-opposition needs why');
+  await ok('recordEvent', { campaignId: id, type: 'fact', summary: 'Facts need no resolution' });
+  for (let i = 0; i < 3; i++) await ok('recordEvent', { campaignId: id, type: 'scene', summary: `scene ${i}`, resolvedBy: 'own-choice' });
+  const h = await ok('getHandoff', { campaignId: id });
+  assert.ok(h.refereeBrief);
+  assert.equal(h.refereeCheck.activeThreats, 0);
+  assert.ok(h.refereeCheck.warnings.some((w) => /No active threats/.test(w)));
+  assert.ok(h.refereeCheck.outcomesWithoutRoll >= 4);
+});
