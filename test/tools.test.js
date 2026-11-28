@@ -318,8 +318,8 @@ test('books: accounts, transfers, equity and fleet are ledgered and validated', 
   assert.equal((await call('postTransaction', { campaignId: id, fromAccount: 'mrc-cash', toAccount: 'elias', amount: 1, reason: 'x' })).ok, false, 'no implicit FX');
   assert.equal((await call('postTransaction', { campaignId: id, account: 'elias', amount: -11, reason: 'overspend' })).ok, false, 'no overdraft');
   await ok('postTransaction', { campaignId: id, account: 'elias', amount: -4, reason: 'bagpipe lessons' });
-  assert.equal((await call('setHolding', { campaignId: id, entity: 'Venture', owners: [{ owner: 'A', pct: 60 }, { owner: 'B', pct: 50 }], reason: 'x' })).ok, false);
-  await ok('setHolding', { campaignId: id, entity: 'Venture', type: 'company', owners: [{ owner: 'A', pct: 60 }, { owner: 'B', pct: 40 }], reason: 'founding' });
+  assert.equal((await call('setHolding', { campaignId: id, entity: 'Venture', owners: [{ owner: 'A', pct: 60 }, { owner: 'B', pct: 50 }], reason: 'x', resolvedBy: 'player-ruling' })).ok, false);
+  await ok('setHolding', { campaignId: id, entity: 'Venture', type: 'company', owners: [{ owner: 'A', pct: 60 }, { owner: 'B', pct: 40 }], reason: 'founding', resolvedBy: 'player-ruling' });
   await ok('updateShip', { campaignId: id, designation: 'MRC-1', create: true, name: 'First Light', owner: 'MRC', status: 'Missing', reason: 'register' });
   await ok('updateShip', { campaignId: id, designation: 'first light', status: 'Found', reason: 'Longwatch success' });
   assert.equal((await call('updateShip', { campaignId: id, designation: 'MRC-999', status: 'x', reason: 'x' })).ok, false);
@@ -370,7 +370,8 @@ test('referee enforcement: outcomes must say how they were decided, and rolls mu
   const { ok, call, id } = await setup();
   const noHow = await call('recordEvent', { campaignId: id, type: 'deal', summary: 'Nero agrees to everything' });
   assert.equal(noHow.ok, false);
-  assert.match(noHow.error, /roll a check first/);
+  assert.match(noHow.error, /RETRY THIS CALL NOW/);
+  assert.equal((await call('setHolding', { campaignId: id, entity: 'Ship', owners: [{ owner: 'Mira', pct: 100 }], reason: 'handed over' })).ok, false, 'ownership changes need resolvedBy too');
   const fake = await call('recordEvent', { campaignId: id, type: 'deal', summary: 'x', resolvedBy: 'roll', rollSeq: 1 });
   assert.equal(fake.ok, false, 'ledger #1 is the character creation, not a roll');
   const check = await withDice(15, () => ok('makeCheck', { campaignId: id, kind: 'skill', skill: 'persuasion', dc: 15 }));

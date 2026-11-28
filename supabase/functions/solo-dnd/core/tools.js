@@ -21,6 +21,8 @@ const B = (description) => ({ type: 'boolean', description });
 const list = (description) => ({ type: 'array', items: { type: 'string' }, description });
 const advantage = { type: 'string', enum: ['none', 'advantage', 'disadvantage'], description: 'Roll two d20s and keep the higher (advantage) or lower (disadvantage).' };
 const ability = (description) => ({ type: 'string', enum: ['str', 'dex', 'con', 'int', 'wis', 'cha'], description });
+const RESOLUTIONS = ['roll', 'own-choice', 'no-opposition', 'player-ruling'];
+const resolvedByProp = { type: 'string', enum: RESOLUTIONS, description: 'How the outcome was decided. roll = by a check/attack/roll (give rollSeq). own-choice = only the player character\'s own choice, e.g. approving their own spending; nobody else had to agree. no-opposition = certain and unopposed (give why). player-ruling = the player, out of character, established a canon fact.' };
 const campaignId = S('Campaign id, e.g. cmp_1a2b3c4d (from listCampaigns).');
 
 const combatantSchema = {
@@ -789,19 +791,24 @@ const TOOLS = [
     title: 'Record ownership / equity of a business or asset',
     description: 'Set who owns what share of a business, property or venture. Replaces the owners list for that entity; percentages may total less than 100 if the rest is unrecorded.',
     kind: 'write',
-    required: ['entity', 'reason'],
+    required: ['entity', 'reason', 'resolvedBy'],
     properties: {
       entity: S('Business or asset name'),
       type: S('e.g. company, venture, mine, property, minority investment'),
       owners: { type: 'array', items: { type: 'object', required: ['owner'], properties: { owner: S('Owner'), pct: { type: 'number', description: 'Percent' }, basis: S('e.g. share of net distributable production') } } },
       notes: S('Terms, buy-down rights, unresolved points'),
       reason: S('Why it changed'),
+      resolvedBy: resolvedByProp,
+      rollSeq: I('Ledger # of the check that decided it (with resolvedBy roll)'),
+      why: S('For no-opposition: why nobody resisted'),
     },
-    run: async (a, { campaign: c, emit }) => {
+    run: async (a, { campaign: c, emit, store }) => {
       const reason = text(a.reason, 'reason', { required: true, max: 500 });
+      const referee = [];
+      const how = await resolveOutcome(c, a, store, 'ownership', referee);
       const r = setHolding(c, a);
-      emit('deal', `Ownership ${r.before ? 'changed' : 'recorded'}: ${r.after.entity} — ${r.after.owners.map((o) => `${o.owner}${o.pct === null ? '' : ` ${o.pct}%`}`).join(', ')} (${reason})`, { before: r.before, after: r.after });
-      return r.after;
+      emit('deal', `Ownership ${r.before ? 'changed' : 'recorded'}: ${r.after.entity} — ${r.after.owners.map((o) => `${o.owner}${o.pct === null ? '' : ` ${o.pct}%`}`).join(', ')} (${reason})`, { before: r.before, after: r.after, ...how });
+      return { ...r.after, ...how, ...(referee.length ? { referee } : {}) };
     },
   },
   {
@@ -902,7 +909,7 @@ const TOOLS = [
     properties: {
       type: { type: 'string', enum: ['scene', 'decision', 'deal', 'money', 'discovery', 'milestone', 'fact', 'correction', 'other'] },
       summary: S('One factual sentence: who did what, with exact names and numbers'),
-      resolvedBy: { type: 'string', enum: ['roll', 'own-choice', 'no-opposition', 'player-ruling'], description: 'Required for deal/decision/discovery/milestone/scene. roll = decided by a check/attack/roll (give rollSeq). own-choice = only the player character\'s own choice, nobody else had to agree. no-opposition = certain and unopposed (give why). player-ruling = the player out of character established a canon fact.' },
+      resolvedBy: resolvedByProp,
       rollSeq: I('Ledger # of the check/roll/combat event that decided it (from that tool\'s "ledger" field)'),
       why: S('For no-opposition: why nobody resisted and nothing could fail'),
       details: S('Optional extra facts (amounts, terms, conditions, what remains unresolved)'),
@@ -917,31 +924,7 @@ const TOOLS = [
       const summary = text(a.summary, 'summary', { required: true, max: 1000 });
       const data = {};
       const referee = [];
-      if (OUTCOMES.has(type)) {
-        const how = a.resolvedBy;
-        if (!['roll', 'own-choice', 'no-opposition', 'player-ruling'].includes(how)) {
-          throw bad(`A "${type}" is an outcome: say how it was decided with resolvedBy (roll + rollSeq, own-choice, no-opposition + why, or player-ruling). If anyone else had to agree or it could fail, roll a check first (makeCheck), then record it with resolvedBy "roll" and that check's ledger #.`);
-        }
-        data.resolvedBy = how;
-        if (how === 'roll') {
-          const seq = int(a.rollSeq, 'rollSeq', { required: true, min: 1 });
-          const [ev] = await store.getEvents(c.id, { afterSeq: seq - 1, limit: 1 });
-          if (!ev || ev.seq !== seq || !['check', 'roll', 'combat'].includes(ev.type)) throw bad(`Ledger #${seq} is not a check, roll or combat event. Roll the check first, then pass its ledger #.`);
-          if ((c.lastSeq ?? 0) - seq > 40) throw bad(`Ledger #${seq} is too old to have decided this outcome. Roll for it now.`);
-          data.rollSeq = seq;
-          data.roll = ev.summary.slice(0, 200);
-        } else if (how === 'no-opposition') {
-          data.why = text(a.why, 'why', { required: true, max: 300 });
-        }
-        if (how !== 'roll') {
-          world(c).world.unrolled = (c.world.unrolled ?? 0) + 1;
-          if (type === 'deal' || (participants(a).length > 1 && how !== 'player-ruling')) {
-            referee.push('This outcome involved another party but no roll. NPCs with their own interests should counter-offer, demand terms or refuse, and an uncertain agreement needs a Persuasion/Deception/Insight check. Make the next one earn it.');
-          }
-        } else {
-          world(c).world.rolled = (c.world.rolled ?? 0) + 1;
-        }
-      }
+      if (OUTCOMES.has(type)) Object.assign(data, await resolveOutcome(c, a, store, type, referee));
       if (a.details) data.details = text(a.details, 'details', { max: 4000 });
       if (Array.isArray(a.participants)) data.participants = participants(a);
       if (a.xpEligible !== undefined) data.xpEligible = Boolean(a.xpEligible);
@@ -1133,6 +1116,32 @@ async function refereeCheck(c, store) {
   if (!threats) warnings.push('No active threats or opportunities: the world is static. Before resuming play, propose 2-4 grounded in open threads and record them with addThreat once the player confirms.');
   if (!time && outcomes.length >= 5) warnings.push('No in-game time has passed in a long while. Negotiations, travel, construction and recruitment take time: use advanceTime so the world can move.');
   return { recentEvents: recent.length, rolls, outcomes: outcomes.length, outcomesWithoutRoll: unrolled, activeThreats: threats, warnings };
+}
+
+
+/** Validate how an outcome was decided. Real rolls are checked against the ledger. */
+async function resolveOutcome(c, a, store, what, referee) {
+  const how = a.resolvedBy;
+  if (!RESOLUTIONS.includes(how)) {
+    throw bad(`RETRY THIS CALL NOW (do not tell the player it failed): a "${what}" needs resolvedBy. Use "own-choice" if only the player character decided it (e.g. approving their own spending), "player-ruling" if the player stated it out of character, "no-opposition" plus why if nobody could resist, or "roll" plus rollSeq if another party had to agree or it could fail: in that case roll makeCheck first and pass its ledger #.`);
+  }
+  const out = { resolvedBy: how };
+  if (how === 'roll') {
+    const seq = int(a.rollSeq, 'rollSeq', { required: true, min: 1 });
+    const [ev] = await store.getEvents(c.id, { afterSeq: seq - 1, limit: 1 });
+    if (!ev || ev.seq !== seq || !['check', 'roll', 'combat'].includes(ev.type)) throw bad(`RETRY: ledger #${seq} is not a check, roll or combat event. Roll the check first (makeCheck), then pass its ledger #.`);
+    if ((c.lastSeq ?? 0) - seq > 40) throw bad(`RETRY: ledger #${seq} is too old to have decided this. Roll for it now.`);
+    out.rollSeq = seq;
+    out.roll = ev.summary.slice(0, 200);
+    world(c).world.rolled = (c.world.rolled ?? 0) + 1;
+  } else {
+    if (how === 'no-opposition') out.why = text(a.why, 'why', { required: true, max: 300 });
+    world(c).world.unrolled = (c.world.unrolled ?? 0) + 1;
+    if (how !== 'player-ruling' && (what === 'deal' || what === 'ownership' || participants(a).length > 1)) {
+      referee.push('This outcome involved another party but no roll. NPCs with their own interests should counter-offer, demand terms or refuse, and an uncertain agreement needs a Persuasion/Deception/Insight check. Make the next one earn it.');
+    }
+  }
+  return out;
 }
 
 const PER_CHARACTER = new Set(['updateCharacter', 'changeHp', 'rest', 'awardXp', 'levelUp', 'manageInventory', 'makeCheck']);
