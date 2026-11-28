@@ -1013,12 +1013,12 @@ const TOOLS = [
   {
     name: 'setClock',
     title: 'Set or correct the campaign clock',
-    description: 'Set the clock only when the player explicitly confirms or orders it (e.g. confirming an unverified clock, starting a new accounting cycle). day counts days since Day 1 of cycle 1 and never wraps (Cycle 3, Day 16/28 = day 72). Always recorded with the reason.',
+    description: 'Confirm or correct the clock only when the player explicitly says so. It cannot move time forward further than advanceTime could (max 7 days, never past an unclosed cycle); passing time always uses advanceTime. day counts days since Day 1 of cycle 1 and never wraps (Cycle 3, Day 16/28 = day 72). Always recorded with the reason.',
     kind: 'write',
     required: ['day', 'reason'],
     properties: {
       day: I('Day count since Day 1 of cycle 1 (does not wrap at the cycle length)', { minimum: 1 }),
-      hour: I('Hour of day 0-23 (default 8)', { minimum: 0, maximum: 23 }),
+      hour: I('Hour of day 0-23 (default: keep the current hour)', { minimum: 0, maximum: 23 }),
       cycleLength: I('Days per accounting cycle, e.g. 28'),
       closedThrough: I('Last cycle that has been formally closed (0 = none)', { minimum: 0 }),
       reason: S('Why, e.g. "player confirmed Day 3/28", "player ordered new cycle"'),
@@ -1029,9 +1029,15 @@ const TOOLS = [
       const before = c.clock?.label ?? 'unset';
       const day = int(a.day, 'day', { required: true, min: 1, max: 100000 });
       const cycleLength = int(a.cycleLength, 'cycleLength', { min: 1, max: 1000 }) ?? c.clock?.cycleLength ?? null;
+      const hour = int(a.hour, 'hour', { min: 0, max: 23 }) ?? c.clock?.hour ?? 8;
+      if (c.clock && (day > c.clock.day || (day === c.clock.day && hour > (c.clock.hour ?? 0)))) {
+        // Corrections forward are allowed only within the advanceTime limits, so setClock can never skip time.
+        const probe = { ...c.clock, cycleLength };
+        advance(probe, day - c.clock.day - (hour < (c.clock.hour ?? 0) ? 1 : 0), (hour - (c.clock.hour ?? 0) + 24) % 24);
+      }
       c.clock = relabel({
         day,
-        hour: int(a.hour, 'hour', { min: 0, max: 23 }) ?? 8,
+        hour,
         cycleLength,
         closedThrough: int(a.closedThrough, 'closedThrough', { min: 0, max: 10000 }) ?? c.clock?.closedThrough ?? 0,
         verified: a.verified === undefined ? true : Boolean(a.verified),

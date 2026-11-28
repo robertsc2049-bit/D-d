@@ -139,6 +139,20 @@ test('time moves at most a week per call and never past an unclosed cycle', asyn
   assert.equal((await ok('getLedger', { campaignId: id, types: ['close'] })).events.length, 1);
 });
 
+test('setClock keeps the hour and cannot be used to skip time', async () => {
+  const { ok, ctx, id } = await setup();
+  const call = (n, a) => callTool(n, a, ctx);
+  await ok('setClock', { campaignId: id, day: 10, hour: 6, cycleLength: 28, verified: false, reason: 'import' });
+  const v = await ok('setClock', { campaignId: id, day: 10, reason: 'player confirmed' });
+  assert.deepEqual([v.clock.hour, v.clock.verified], [6, true]);
+  assert.match((await call('setClock', { campaignId: id, day: 40, reason: 'skip' })).error, /At most 7 days|cycle 1 close/);
+  assert.equal((await ok('setClock', { campaignId: id, day: 12, reason: 'player correction' })).clock.day, 12);
+  await ok('advanceTime', { campaignId: id, days: 7, reason: 'week' });
+  await ok('advanceTime', { campaignId: id, days: 7, reason: 'week' });
+  assert.match((await call('setClock', { campaignId: id, day: 30, reason: 'skip' })).error, /cycle 1 close/);
+  assert.equal((await ok('setClock', { campaignId: id, day: 3, reason: 'player correction back' })).clock.day, 3);
+});
+
 test('a clock already past an unclosed cycle is frozen until the overdue closes are done in order', async () => {
   const { ok, ctx, id } = await setup();
   const call = (n, a) => callTool(n, a, ctx);
