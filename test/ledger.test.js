@@ -107,29 +107,51 @@ test('time only moves through the clock tools, and every change is recorded', as
   await ok('setClock', { campaignId: id, day: 1, cycleLength: 28, verified: false, reason: 'seeded from repo: Day 1/28 ordered 2026-11-16, later play uncertified' });
   h = await ok('getHandoff', { campaignId: id });
   assert.match(h.clockWarning, /UNVERIFIED/);
-  await ok('setClock', { campaignId: id, day: 3, reason: 'player confirmed Day 3/28' });
+  await ok('setClock', { campaignId: id, day: 3, hour: 6, reason: 'player confirmed Day 3/28' });
   const t = await ok('advanceTime', { campaignId: id, days: 2, hours: 18, reason: 'travel to Anubis' });
-  assert.equal(t.clock.day, 5);
-  const t2 = await ok('advanceTime', { campaignId: id, hours: 12, reason: 'escrow review' });
-  assert.equal(t2.clock.day, 6);
-  assert.equal(t2.clock.hour, 6);
+  assert.deepEqual([t.clock.day, t.clock.hour], [6, 0]);
+  const t2 = await ok('advanceTime', { campaignId: id, hours: 14, reason: 'escrow review' });
+  assert.deepEqual([t2.clock.day, t2.clock.hour], [6, 14]);
   h = await ok('getHandoff', { campaignId: id });
   assert.equal(h.clockWarning, undefined);
-  assert.equal(h.campaign.clock.label, 'Day 6/28 +6h');
+  assert.equal(h.campaign.clock.label, 'Cycle 1, Day 6/28, 14:00 (afternoon)');
+  assert.equal(h.campaign.calendar.nextClose.daysUntil, 22);
   const timeEvents = (await ok('getLedger', { campaignId: id, types: ['time'] })).events;
   assert.equal(timeEvents.length, 4);
-  assert.match(timeEvents.at(-1).summary, /escrow review\): Day 5\/28 \+18h → Day 6\/28 \+6h/);
+  assert.match(timeEvents.at(-1).summary, /escrow review\): Cycle 1, Day 6\/28, 00:00 \(night\) → Cycle 1, Day 6\/28, 14:00/);
 });
 
-test('advancing past the cycle close is refused unless explicitly allowed', async () => {
+test('time moves at most a week per call and never past an unclosed cycle', async () => {
   const { ok, ctx, id } = await setup();
-  await ok('setClock', { campaignId: id, day: 27, cycleLength: 28, reason: 'test' });
-  const r = await callTool('advanceTime', { campaignId: id, days: 3, reason: 'voyage' }, ctx);
-  assert.equal(r.ok, false);
-  assert.match(r.error, /cycle close/);
-  const allowed = await ok('advanceTime', { campaignId: id, days: 3, reason: 'voyage', allowPastClose: true });
-  assert.equal(allowed.clock.day, 30);
-  assert.equal(allowed.closeDue, true);
+  const call = (n, a) => callTool(n, a, ctx);
+  await ok('setClock', { campaignId: id, day: 20, cycleLength: 28, reason: 'test' });
+  assert.match((await call('advanceTime', { campaignId: id, days: 60, reason: 'long programme' })).error, /At most 7 days/);
+  await ok('advanceTime', { campaignId: id, days: 6, reason: 'week' });
+  assert.match((await call('advanceTime', { campaignId: id, days: 3, reason: 'voyage' })).error, /cycle 1 close \(day 28, 2 day/);
+  assert.match((await call('closeCycle', { campaignId: id, summary: 'early' })).error, /closes on day 28/);
+  const atClose = await ok('advanceTime', { campaignId: id, days: 2, reason: 'voyage' });
+  assert.equal(atClose.closeDue, true);
+  assert.match(atClose.closeNote, /cycle 1 close/);
+  const closed = await ok('closeCycle', { campaignId: id, summary: 'Nothing to post in the test.' });
+  assert.equal(closed.closed, 1);
+  const after = await ok('advanceTime', { campaignId: id, days: 3, reason: 'voyage' });
+  assert.equal(after.clock.label, 'Cycle 2, Day 3/28, 08:00 (morning)');
+  assert.equal((await ok('getLedger', { campaignId: id, types: ['close'] })).events.length, 1);
+});
+
+test('a clock already past an unclosed cycle is frozen until the overdue closes are done in order', async () => {
+  const { ok, ctx, id } = await setup();
+  const call = (n, a) => callTool(n, a, ctx);
+  await ok('setClock', { campaignId: id, day: 72, cycleLength: 28, reason: 'jumped 60 days earlier' });
+  const h = await ok('getHandoff', { campaignId: id });
+  assert.equal(h.campaign.calendar.overdueCloses, 2);
+  assert.ok(h.refereeCheck.warnings.some((w) => /2 accounting close\(s\) overdue/.test(w)));
+  assert.match((await call('advanceTime', { campaignId: id, hours: 2, reason: 'x' })).error, /Time is frozen: cycle 1/);
+  assert.match((await call('closeCycle', { campaignId: id, cycle: 2, summary: 'x' })).error, /next cycle to close is cycle 1/);
+  await ok('closeCycle', { campaignId: id, summary: 'cycle 1' });
+  await ok('closeCycle', { campaignId: id, summary: 'cycle 2' });
+  const t = await ok('advanceTime', { campaignId: id, hours: 2, reason: 'x' });
+  assert.equal(t.calendar.overdueCloses, 0);
 });
 
 test('handoff gives the exact live state for a new conversation', async () => {

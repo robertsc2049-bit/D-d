@@ -2,6 +2,7 @@
 // in ONE commit per sync, using the Git Data API. It only ever writes inside the configured folder.
 import { renderFinances, renderFleet } from './ledgers.js';
 import { threatView } from './world.js';
+import { calendar } from './clock.js';
 // Campaign config: campaign.mirror = { repo: "owner/name", branch: "main", path: "campaigns/x/live" }.
 
 const MONTH = (iso) => iso.slice(0, 7);
@@ -48,7 +49,7 @@ export function renderHandoff(campaign, recent) {
     'baseline for facts not recorded here.',
     '',
     '## Clock',
-    clock ? `- ${clock.label ?? `Day ${clock.day}/${clock.cycleLength}`}${clock.verified === false ? ' — **UNVERIFIED: confirm with the player**' : ''}${clock.note ? ` — ${escapeMd(clock.note)}` : ''}` : '- Not set',
+    clock ? `- ${calendar(clock).label} (day ${calendar(clock).day} since Day 1 of cycle 1)${clock.verified === false ? ' — **UNVERIFIED: confirm with the player**' : ''}${calendar(clock).overdueCloses ? ` — **${calendar(clock).overdueCloses} CYCLE CLOSE(S) OVERDUE: time is frozen until closed**` : ''}${clock.note ? ` — ${escapeMd(clock.note)}` : ''}` : '- Not set',
     '',
     '## Scene',
     `- Location: ${escapeMd(campaign.location) || 'unrecorded'}`,

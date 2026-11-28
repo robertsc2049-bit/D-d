@@ -9,6 +9,7 @@ import {
 } from './game.js';
 import { DM_GUIDE } from './guide.js';
 import { syncCampaign } from './mirror.js';
+import { calendar, advance, close, relabel } from './clock.js';
 import { world, addThreat, updateThreat, worldTurn, threatView } from './world.js';
 import { books, postTransaction, upsertAccount, setHolding, updateShip, findShip, financeView, fleetSummary } from './ledgers.js';
 
@@ -942,80 +943,103 @@ const TOOLS = [
   {
     name: 'advanceTime',
     title: 'Advance in-game time',
-    description: 'The ONLY way in-game time passes. Moves the campaign clock forward and records it. Refuses to pass the end of the accounting cycle unless allowPastClose is true.',
+    description: 'The ONLY way in-game time passes. At most 7 days per call; it never passes an accounting close (run closeCycle first) and is frozen while a close is overdue. Every advance rolls the world turn: narrate what it returns before moving on. Scenes inside a day pass in hours.',
     kind: 'write',
     required: ['reason'],
     properties: {
-      days: I('Whole days to advance', { minimum: 0, maximum: 3650 }),
-      hours: I('Extra hours to advance', { minimum: 0, maximum: 23 }),
-      reason: S('Why time passes, e.g. "travel to Anubis", "long rest"'),
-      allowPastClose: B('Explicitly allow moving beyond the cycle close (only after the player agrees)'),
+      days: I('Whole days to advance (max 7)', { minimum: 0, maximum: 7 }),
+      hours: I('Hours to advance (a scene or task inside the day)', { minimum: 0, maximum: 23 }),
+      reason: S('What fills the time, e.g. "travel to Anubis", "long rest", "week 2 of the refit"'),
     },
     run: async (a, { campaign: c, emit }) => {
-      const clock = c.clock;
-      if (!clock) throw bad('This campaign has no clock yet. Set it with setClock (player-confirmed).');
+      if (!c.clock) throw bad('This campaign has no clock yet. Set it with setClock (player-confirmed).');
       const days = int(a.days, 'days', { min: 0, max: 3650 }) ?? 0;
       const hours = int(a.hours, 'hours', { min: 0, max: 23 }) ?? 0;
       if (!days && !hours) throw bad('Give days and/or hours to advance.');
       const reason = text(a.reason, 'reason', { required: true, max: 300 });
-      const totalHours = (clock.hour ?? 0) + hours;
-      const newDay = clock.day + days + Math.floor(totalHours / 24);
-      if (clock.cycleLength && newDay > clock.cycleLength && !a.allowPastClose) {
-        throw bad(`That would pass Day ${clock.cycleLength}/${clock.cycleLength}, the mandatory cycle close. Close/reconcile the cycle first, or ask the player and pass allowPastClose: true.`);
-      }
-      const before = clock.label ?? `Day ${clock.day}/${clock.cycleLength}`;
-      clock.day = newDay;
-      clock.hour = totalHours % 24;
-      clock.label = `Day ${clock.day}${clock.cycleLength ? `/${clock.cycleLength}` : ''}${clock.hour ? ` +${clock.hour}h` : ''}`;
-      emit('time', `Time advances ${days ? `${days} day(s)` : ''}${days && hours ? ' ' : ''}${hours ? `${hours} hour(s)` : ''} (${reason}): ${before} → ${clock.label}`, { days, hours, reason, day: clock.day, hour: clock.hour });
+      const r = advance(c.clock, days, hours);
+      emit('time', `Time advances ${days ? `${days} day(s)` : ''}${days && hours ? ' ' : ''}${hours ? `${hours} hour(s)` : ''} (${reason}): ${r.before} → ${r.after}`, { days, hours, reason, day: c.clock.day, hour: c.clock.hour });
       // The world moves while time passes: threat clocks roll, and a complication may arise.
-      const w = worldTurn(c, days + Math.floor(hours / 8));
+      const w = worldTurn(c, r.periods);
       for (const t of w.ticks) {
         emit('world', t.secret ? `A hidden threat advanced (${t.from}→${t.to}/${t.of})${t.status === 'triggered' ? ' and is TRIGGERED' : ''}` : `${t.kind === 'opportunity' ? 'Opportunity' : 'Threat'} "${t.name}" advanced ${t.from}→${t.to}/${t.of}${t.status === 'triggered' ? ' — TRIGGERED' : ''}`, { id: t.id, from: t.from, to: t.to });
       }
       if (w.complication) emit('world', `Complication arises during the wait (d20 ${w.complication.d20} vs ${w.complication.needed}+)`, { d20: w.complication.d20 });
       const triggered = w.ticks.filter((t) => t.status === 'triggered');
+      const cal = calendar(c.clock);
       return {
-        clock,
-        closeDue: Boolean(clock.cycleLength && clock.day >= clock.cycleLength),
+        clock: c.clock,
+        calendar: cal,
+        closeDue: Boolean(cal.nextClose && cal.day === cal.nextClose.day),
+        ...(cal.nextClose && cal.day === cal.nextClose.day ? { closeNote: `Today is the cycle ${cal.nextClose.cycle} close. Post the recurring lines (getFinances) with postTransaction, then closeCycle, before any further time passes.` } : {}),
         world: {
           ...w,
           mustNarrate: w.ticks.length || w.complication
             ? 'The world moved. Before anything else, show the player the visible signs of each advanced threat (its next step), play out any TRIGGERED threat now, and run the complication if one arose. Secret threats show only their effects, never their names.'
-            : 'Quiet period: nothing advanced.',
+            : 'Quiet period: nothing advanced. Still say what day and time it is now.',
           triggered: triggered.map((t) => ({ name: t.name, stakes: t.stakes })),
         },
       };
     },
   },
   {
+    name: 'closeCycle',
+    title: 'Close the accounting cycle',
+    description: 'Formally close the current accounting cycle on or after its last day. First post each recurring line that actually happened with postTransaction; then call this with a summary. Time cannot pass beyond a close until it is done.',
+    kind: 'write',
+    required: ['summary'],
+    properties: {
+      cycle: I('Cycle number being closed (must be the next unclosed one)', { minimum: 1 }),
+      summary: S('What was posted at this close and what remains unverified or held'),
+    },
+    run: async (a, { campaign: c, emit, store }) => {
+      if (!c.clock) throw bad('This campaign has no clock yet.');
+      const summary = text(a.summary, 'summary', { required: true, max: 3000 });
+      const prev = (await store.getEvents(c.id, { types: ['close'], limit: 1, newestFirst: true }))[0];
+      const money = await store.getEvents(c.id, { afterSeq: prev?.seq ?? 0, types: ['money'], limit: 200 });
+      const closed = close(c.clock, int(a.cycle, 'cycle', { min: 1 }));
+      emit('close', `Cycle ${closed} closed: ${summary}`, { cycle: closed, moneyPostingsSinceLastClose: money.length, clock: c.clock.label });
+      const recurring = books(c).finances.recurring ?? [];
+      return {
+        closed,
+        clock: c.clock,
+        calendar: calendar(c.clock),
+        moneyPostingsSinceLastClose: money.length,
+        ...(recurring.length && !money.length ? { warning: 'No money was posted since the last close, but this campaign has recurring lines. If income/costs happened this cycle, post them now with postTransaction (reason: "Cycle N close: <line>") and record a correction event.' } : {}),
+        recurringLines: recurring,
+      };
+    },
+  },
+  {
     name: 'setClock',
     title: 'Set or correct the campaign clock',
-    description: 'Set the clock only when the player explicitly confirms or orders it (e.g. confirming an unverified clock, starting a new accounting cycle). Always recorded with the reason.',
+    description: 'Set the clock only when the player explicitly confirms or orders it (e.g. confirming an unverified clock, starting a new accounting cycle). day counts days since Day 1 of cycle 1 and never wraps (Cycle 3, Day 16/28 = day 72). Always recorded with the reason.',
     kind: 'write',
     required: ['day', 'reason'],
     properties: {
-      day: I('Current day number', { minimum: 0 }),
+      day: I('Day count since Day 1 of cycle 1 (does not wrap at the cycle length)', { minimum: 1 }),
+      hour: I('Hour of day 0-23 (default 8)', { minimum: 0, maximum: 23 }),
       cycleLength: I('Days per accounting cycle, e.g. 28'),
+      closedThrough: I('Last cycle that has been formally closed (0 = none)', { minimum: 0 }),
       reason: S('Why, e.g. "player confirmed Day 3/28", "player ordered new cycle"'),
       verified: B('True when the player has confirmed this value'),
       note: S('Optional note shown with the clock'),
     },
     run: async (a, { campaign: c, emit }) => {
       const before = c.clock?.label ?? 'unset';
-      const day = int(a.day, 'day', { required: true, min: 0, max: 100000 });
+      const day = int(a.day, 'day', { required: true, min: 1, max: 100000 });
       const cycleLength = int(a.cycleLength, 'cycleLength', { min: 1, max: 1000 }) ?? c.clock?.cycleLength ?? null;
-      c.clock = {
+      c.clock = relabel({
         day,
-        hour: 0,
+        hour: int(a.hour, 'hour', { min: 0, max: 23 }) ?? 8,
         cycleLength,
-        label: `Day ${day}${cycleLength ? `/${cycleLength}` : ''}`,
+        closedThrough: int(a.closedThrough, 'closedThrough', { min: 0, max: 10000 }) ?? c.clock?.closedThrough ?? 0,
         verified: a.verified === undefined ? true : Boolean(a.verified),
         note: text(a.note, 'note', { max: 500 }) ?? null,
-      };
+      });
       const reason = text(a.reason, 'reason', { required: true, max: 300 });
       emit('time', `Clock set: ${before} → ${c.clock.label}${c.clock.verified ? ' (verified)' : ' (UNVERIFIED)'} — ${reason}`, { ...c.clock, reason });
-      return { clock: c.clock };
+      return { clock: c.clock, calendar: calendar(c.clock) };
     },
   },
   {
@@ -1037,7 +1061,8 @@ const TOOLS = [
       return {
         refereeBrief: `You are the referee. The player chooses what ${c.character?.name ?? 'their character'} attempts; dice and the NPCs decide what happens. Roll before narrating any uncertain or opposed outcome, let NPCs bargain and refuse, and keep the world moving with threat clocks and advanceTime.`,
         refereeCheck: ref,
-        campaign: { id: c.id, name: c.name, location: c.location, scene: c.scene ?? null, clock: c.clock ?? null, ledgerSeq: c.lastSeq ?? 0 },
+        campaign: { id: c.id, name: c.name, location: c.location, scene: c.scene ?? null, clock: c.clock ?? null, calendar: calendar(c.clock), ledgerSeq: c.lastSeq ?? 0 },
+        timeRule: 'State the day and time at the start of every scene. Time passes only via advanceTime (max 7 days a call); a cycle close must be done with closeCycle before time can pass it.',
         clockWarning: c.clock?.verified === false ? 'Clock is UNVERIFIED: ask the player to confirm it before any time-sensitive play, then setClock.' : undefined,
         characters: [brief(c.character), ...(c.party ?? []).map(brief)].filter(Boolean),
         combat: combatView(c),
@@ -1114,6 +1139,8 @@ async function refereeCheck(c, store) {
   if (outcomes.length >= 3 && rolls === 0) warnings.push(`The last ${recent.length} ledger events contain ${outcomes.length} outcomes and ZERO dice rolls. You have been narrating, not refereeing. From now on every uncertain or opposed action is rolled before it is narrated.`);
   else if (unrolled > rolls) warnings.push(`${unrolled} recent outcomes were granted without a roll versus ${rolls} rolls. Roll more; let NPCs resist.`);
   if (!threats) warnings.push('No active threats or opportunities: the world is static. Before resuming play, propose 2-4 grounded in open threads and record them with addThreat once the player confirms.');
+  const cal = calendar(c.clock);
+  if (cal?.overdueCloses) warnings.push(`${cal.overdueCloses} accounting close(s) overdue (cycle ${cal.nextClose.cycle} ended on day ${cal.nextClose.day}; now ${cal.label}). Time is frozen until closeCycle: post that cycle's recurring lines that actually happened, then close it, one cycle at a time.`);
   if (!time && outcomes.length >= 5) warnings.push('No in-game time has passed in a long while. Negotiations, travel, construction and recruitment take time: use advanceTime so the world can move.');
   return { recentEvents: recent.length, rolls, outcomes: outcomes.length, outcomesWithoutRoll: unrolled, activeThreats: threats, warnings };
 }
