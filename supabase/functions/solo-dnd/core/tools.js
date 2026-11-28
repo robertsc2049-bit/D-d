@@ -1227,7 +1227,7 @@ export async function callTool(name, args, { store, github = null }) {
         const extra = tool.after ? await tool.after(a, { campaign, ctx: { store, github } }) : {};
         return { ok: true, data: { ...data, ...extra, ...(events.length ? { ledger: `recorded #${saved.lastSeq - events.length + 1}${events.length > 1 ? `–#${saved.lastSeq}` : ''}` } : {}) } };
       } catch (e) {
-        if (!e?.conflict) throw e;
+        if (e.conflict !== true) throw e;
         if (attempt >= MAX_ATTEMPTS) {
           throw new HttpError(409, 'The campaign is busy with other actions right now. Wait a moment and try again; nothing was changed.');
         }
