@@ -1052,7 +1052,7 @@ const TOOLS = [
       const mirrorState = c.mirror?.repo ? await store.getMirrorState(c.id) : null;
       const ref = await refereeCheck(c, store);
       return {
-        refereeBrief: 'You are the referee. The player chooses what Elias attempts; dice and the NPCs decide what happens. Roll before narrating any uncertain or opposed outcome, let NPCs bargain and refuse, and keep the world moving with threat clocks and advanceTime.',
+        refereeBrief: `You are the referee. The player chooses what ${c.character?.name ?? 'their character'} attempts; dice and the NPCs decide what happens. Roll before narrating any uncertain or opposed outcome, let NPCs bargain and refuse, and keep the world moving with threat clocks and advanceTime.`,
         refereeCheck: ref,
         campaign: { id: c.id, name: c.name, location: c.location, scene: c.scene ?? null, clock: c.clock ?? null, ledgerSeq: c.lastSeq ?? 0 },
         clockWarning: c.clock?.verified === false ? 'Clock is UNVERIFIED: ask the player to confirm it before any time-sensitive play, then setClock.' : undefined,
