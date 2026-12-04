@@ -688,10 +688,12 @@ const TOOLS = [
       toHit: I('Override total attack bonus (e.g. spell attack)'),
       damage: S('Override full damage expression, e.g. "1d10" for Fire Bolt'),
       targetHelplessWithin5ft: B('Target is the unconscious player within 5 ft (auto-crit)'),
+      halveDamage: B('Target takes half damage, rounded down (Uncanny Dodge reaction, resistance). Use this instead of healing afterwards'),
+      halveReason: S('e.g. "Uncanny Dodge", "fire resistance"'),
     },
     run: async (a, { campaign: c, emit }) => {
       const r = combatAttack(c, a);
-      emit('combat', `${r.attacker} → ${r.target} (${r.attack}): ${r.total} vs AC ${r.targetArmorClass} ${r.hit ? `HIT${r.critical ? ' (CRIT)' : ''} for ${r.damageDealt}${r.targetStatus ? `, ${r.target} HP ${r.targetStatus.hp}/${r.targetStatus.maxHp}` : ''}` : 'miss'}`, { natural: r.d20.natural, total: r.total, hit: r.hit, critical: r.critical, damage: r.damageDealt ?? 0 });
+      emit('combat', `${r.attacker} → ${r.target} (${r.attack}): ${r.total} vs AC ${r.targetArmorClass} ${r.hit ? `HIT${r.critical ? ' (CRIT)' : ''} for ${r.damageDealt}${r.halved ? ` (halved from ${r.halved.rolled}, ${r.halved.why})` : ''}${r.targetStatus ? `, ${r.target} HP ${r.targetStatus.hp}/${r.targetStatus.maxHp}` : ''}` : 'miss'}`, { natural: r.d20.natural, total: r.total, hit: r.hit, critical: r.critical, damage: r.damageDealt ?? 0 });
       return r;
     },
   },
@@ -1049,6 +1051,21 @@ const TOOLS = [
     },
   },
   {
+    name: 'runActions',
+    title: 'Run several actions in one call',
+    description: 'Run up to 12 tool calls in order with ONE call, to stay under the per-reply tool-call limit: a whole combat round (combatAttack, adjustCombatant, nextTurn), all the postings of a cycle close, or a check followed by its recordEvent. Each step is a normal tool call (same arguments; campaignId is filled in). Stops at the first error and reports which step failed; earlier steps stay done.',
+    kind: 'batch',
+    required: ['steps'],
+    properties: {
+      steps: {
+        type: 'array',
+        description: 'Steps in order, e.g. [{"tool":"combatAttack","args":{"attackerId":"player","targetId":"foe_1","damageDice":"1d6"}},{"tool":"nextTurn","args":{}}]',
+        items: { type: 'object', required: ['tool'], properties: { tool: S('Tool name'), args: { type: 'object', description: 'That tool\'s arguments (campaignId optional)' } } },
+      },
+    },
+    run: async () => null,
+  },
+  {
     name: 'getHandoff',
     title: 'Load the exact live state to resume',
     description: 'Call at the start of every conversation (after getDmGuide) and whenever unsure. Exact clock, scene, every character\'s HP/XP/conditions, relationships with every recorded NPC/companion, combat, open threads, DM notes and the latest ledger events. Never resume from memory.',
@@ -1204,6 +1221,28 @@ export function listTools() {
 }
 
 const MAX_ATTEMPTS = 8;
+const MAX_STEPS = 12;
+const NOT_BATCHABLE = new Set(['runActions', 'deleteCampaign', 'createCampaign', 'getDmGuide']);
+
+/** runActions: several tool calls in one MCP call. Each step commits on its own, in order; stops at the first error. */
+async function runBatch(a, ctx) {
+  const campaign = text(a.campaignId, 'campaignId', { required: true, max: 40 });
+  if (!Array.isArray(a.steps) || !a.steps.length) throw bad('"steps" must be a non-empty list of {tool, args}.');
+  if (a.steps.length > MAX_STEPS) throw bad(`At most ${MAX_STEPS} steps per runActions call.`);
+  const results = [];
+  for (const [i, step] of a.steps.entries()) {
+    const name = step?.tool;
+    if (typeof name !== 'string' || NOT_BATCHABLE.has(name)) {
+      results.push({ step: i + 1, tool: name ?? null, ok: false, error: `"${name}" cannot be used inside runActions.` });
+      break;
+    }
+    const r = await callTool(name, { ...(step.args && typeof step.args === 'object' ? step.args : {}), campaignId: campaign }, ctx);
+    results.push({ step: i + 1, tool: name, ...(r.ok ? { ok: true, result: r.data } : { ok: false, error: r.error }) });
+    if (!r.ok) break;
+  }
+  const failed = results.find((x) => !x.ok);
+  return { ok: true, data: { completed: results.filter((x) => x.ok).length, of: a.steps.length, ...(failed ? { stoppedAt: failed.step, error: failed.error, note: 'Steps before this one were applied. Fix the failing step and send only the remaining steps.' } : {}), results } };
+}
 
 /**
  * Run a tool. Returns { ok: true, data } or { ok: false, error }.
@@ -1214,6 +1253,7 @@ export async function callTool(name, args, { store, github = null }) {
   if (!tool) return { ok: false, error: `Unknown tool "${name}".` };
   const a = args && typeof args === 'object' ? args : {};
   try {
+    if (tool.kind === 'batch') return await runBatch(a, { store, github });
     if (tool.kind === 'global') return { ok: true, data: await tool.run(a, { store }) };
     const id = text(a.campaignId, 'campaignId', { required: true, max: 40 });
     // Load, run, save; if another action saved in between, reload and run again on the fresh state.

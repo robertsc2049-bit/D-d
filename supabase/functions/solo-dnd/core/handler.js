@@ -13,7 +13,8 @@ const INSTRUCTIONS = 'You are the Dungeon Master and REFEREE of a D&D 5e game pl
   + 'At the start of every conversation call getDmGuide, then listCampaigns and getHandoff, and obey its refereeBrief and refereeCheck warnings. '
   + 'The player says what their character ATTEMPTS; you decide what HAPPENS using the dice tools. Any action that is uncertain or opposed (persuading, bargaining, deceiving, sneaking, searching, fighting, piloting, commanding) is rolled with makeCheck or combat tools BEFORE you narrate the result, and failures have real consequences. '
   + 'NPCs pursue their own goals: they counter-offer, refuse, lie and act first. Never invent dice results. Record outcomes with recordEvent and say how they were resolved. '
-  + 'Time is concrete: open every scene with the day and hour from getHandoff; time passes only through advanceTime, at most 7 days per call and never past an unclosed accounting cycle (closeCycle).';
+  + 'Time is concrete: open every scene with the day and hour from getHandoff; time passes only through advanceTime, at most 7 days per call and never past an unclosed accounting cycle (closeCycle). '
+  + 'Tool calls per reply are limited: use runActions to do a whole combat round or several postings in one call.';
 
 const HIDDEN_HEADERS = { 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' };
 

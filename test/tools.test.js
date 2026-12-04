@@ -390,3 +390,23 @@ test('referee enforcement: outcomes must say how they were decided, and rolls mu
   assert.ok(h.refereeCheck.warnings.some((w) => /No active threats/.test(w)));
   assert.ok(h.refereeCheck.outcomesWithoutRoll >= 4);
 });
+
+test('runActions runs a whole combat round in one call; halveDamage applies Uncanny Dodge', async () => {
+  const { ok, call, id } = await setup();
+  await ok('createCharacter', { campaignId: id, name: 'Rogue', class: 'rogue', level: 10, abilityScores: { str: 10, dex: 18, con: 14, int: 12, wis: 12, cha: 10 }, maxHp: 80, armorClass: 10 });
+  const s = await ok('startCombat', { campaignId: id, enemies: [{ name: 'Sparring partner', armorClass: 5, maxHp: 100, attacks: [{ name: 'Blade', toHit: 30, damage: '10' }] }] });
+  const foe = s.initiativeOrder.find((x) => x.side === 'enemy').id;
+  const r = await withDice(10, () => ok('runActions', { campaignId: id, steps: [
+    { tool: 'combatAttack', args: { attackerId: 'player', targetId: foe, ability: 'dex', damageDice: '1d6' } },
+    { tool: 'combatAttack', args: { attackerId: foe, targetId: 'player', halveDamage: true, halveReason: 'Uncanny Dodge' } },
+    { tool: 'nextTurn', args: {} },
+  ] }));
+  assert.equal(r.completed, 3);
+  assert.deepEqual(r.results[1].result.halved, { rolled: 10, taken: 5, why: 'Uncanny Dodge' });
+  assert.equal((await ok('getHandoff', { campaignId: id })).characters[0].hp, 75);
+  const bad = await ok('runActions', { campaignId: id, steps: [{ tool: 'rollDice', args: { expression: '1d4' } }, { tool: 'nope', args: {} }, { tool: 'rollDice', args: { expression: '1d4' } }] });
+  assert.deepEqual([bad.completed, bad.stoppedAt], [1, 2]);
+  assert.match(bad.error, /Unknown tool/);
+  assert.match((await ok('runActions', { campaignId: id, steps: [{ tool: 'runActions', args: {} }] })).error, /cannot be used/);
+  assert.equal((await call('runActions', { campaignId: id, steps: Array(13).fill({ tool: 'rollDice', args: { expression: '1d4' } }) })).ok, false);
+});

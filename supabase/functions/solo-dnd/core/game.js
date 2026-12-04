@@ -805,11 +805,14 @@ export function combatAttack(campaign, body) {
   };
   if (hit) {
     const dmg = safeRoll(damageExpr, { critical: result.critical });
-    const amount = Math.max(0, dmg.total);
+    const rolled = Math.max(0, dmg.total);
+    // Uncanny Dodge, resistance and similar: the target takes half (rounded down).
+    const amount = body.halveDamage ? Math.floor(rolled / 2) : rolled;
     result.damage = dmg;
+    if (body.halveDamage) result.halved = { rolled, taken: amount, why: text(body.halveReason, 'halveReason', { max: 80 }) ?? 'halved' };
     result.damageDealt = amount;
     result.targetStatus = applyDamageToCombatant(campaign, target, { type: 'damage', amount, critical: result.critical });
-    combatLog(combat, `${attacker.name} hits ${target.name} with ${attackName} for ${amount}${result.critical ? ' (crit)' : ''}.`);
+    combatLog(combat, `${attacker.name} hits ${target.name} with ${attackName} for ${amount}${result.critical ? ' (crit)' : ''}${result.halved ? ` (halved from ${rolled}: ${result.halved.why})` : ''}.`);
   } else {
     combatLog(combat, `${attacker.name} misses ${target.name} with ${attackName}${d.natural === 1 ? ' (natural 1)' : ''}.`);
   }
